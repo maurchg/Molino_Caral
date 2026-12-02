@@ -1,5 +1,6 @@
 import type { RolCodigo } from '../types/erp';
 import { supabase } from './supabase';
+import { esFalloDeConexion } from './offlineDrafts';
 
 export type TipoDocumentoVenta = 'COMPROBANTE_INTERNO' | 'NOTA_PEDIDO' | 'ANULACION';
 export type EstadoDocumentoVenta = 'EMITIDO' | 'ANULADO';
@@ -292,9 +293,8 @@ export async function registrarComprobanteProveedor(
   const { error: uploadError } = await supabaseClient.storage
     .from('erp-comprobantes-proveedor')
     .upload(path, input.archivo, { contentType: input.archivo.type, upsert: false });
-  if (uploadError) throw new Error(`No se pudo subir el archivo: ${uploadError.message}`);
 
-  const { error: registerError } = await supabaseClient.rpc('rpc_registrar_comprobante_proveedor', {
+  const parametrosRegistro = {
     p_lote_cascara_id: input.loteId,
     p_agricultor_id: input.agricultorId,
     p_proveedor_nombre: input.proveedorNombre.trim(),
@@ -308,7 +308,15 @@ export async function registrarComprobanteProveedor(
     p_observaciones: input.observaciones?.trim() || null,
     p_archivo_path: path,
     p_documento_origen_id: input.documentoOrigenId,
-  });
+  };
+
+  if (uploadError && esFalloDeConexion(new Error(uploadError.message))) {
+    await supabaseClient.rpc('rpc_registrar_comprobante_proveedor', parametrosRegistro);
+    throw new Error('El archivo y el comprobante quedaron en cola local para sincronizarse en ese orden al recuperar conexión.');
+  }
+  if (uploadError) throw new Error(`No se pudo subir el archivo: ${uploadError.message}`);
+
+  const { error: registerError } = await supabaseClient.rpc('rpc_registrar_comprobante_proveedor', parametrosRegistro);
   if (registerError) {
     const { error: cleanupError } = await supabaseClient.storage
       .from('erp-comprobantes-proveedor')

@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { esFalloDeConexion } from './offlineDrafts';
 import type {
   EmpresaConfiguracion, FilaFicha, FichaTrabajador, ConceptoMes, Prestamo, RetencionJudicial, ResumenConceptosMes,
   GoceVacaciones, EntradaCese, ResultadoCese, CeseGuardado, MotivoCese, Prestador, ReciboHonorarios, PeriodoPlanilla, EntregaBoleta,
@@ -104,7 +105,21 @@ export async function registrarRecibo(prestadorId: string, serie: string, numero
     if (archivo.size > 10 * 1024 * 1024) throw new Error('El archivo supera los 10 MB.');
     path = `${prestadorId}/${usuarioId}/${crypto.randomUUID()}.${ext[archivo.type]}`;
     const { error } = await c.storage.from('erp-recibos-honorarios').upload(path, archivo, { contentType: archivo.type, upsert: false });
-    if (error) throw new Error('No se pudo subir el archivo: ' + error.message);
+    if (error) {
+      if (esFalloDeConexion(new Error(error.message))) {
+        await c.rpc('rpc_registrar_recibo_honorarios', {
+          p_prestador: prestadorId,
+          p_serie: serie,
+          p_numero: numero,
+          p_fecha: fecha,
+          p_concepto: concepto,
+          p_monto: monto,
+          p_archivo_path: path,
+        });
+        throw new Error('El archivo y el recibo quedaron en cola local para sincronizarse en ese orden al recuperar conexión.');
+      }
+      throw new Error('No se pudo subir el archivo: ' + error.message);
+    }
   }
   const r = await c.rpc('rpc_registrar_recibo_honorarios', { p_prestador: prestadorId, p_serie: serie, p_numero: numero, p_fecha: fecha, p_concepto: concepto, p_monto: monto, p_archivo_path: path });
   if (r.error) {

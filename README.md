@@ -61,7 +61,11 @@ El ERP conserva automáticamente los datos de estos formularios operativos en al
 
 Si el envío falla por pérdida de conexión, se mantiene un borrador local y una cola de reintento. La pantalla muestra **Reintentar guardado** para reenviar los mismos datos y **Descartar** para eliminar el borrador. Tras un guardado exitoso, el borrador y el envío pendiente se eliminan.
 
-Esta protección no convierte al ERP en una aplicación offline completa: el sistema todavía requiere conexión y una sesión cargada para consultar catálogos, validar permisos y guardar transacciones en Supabase.
+El ERP se entrega como PWA instalable y conserva la aplicación, la sesión y las consultas de Supabase realizadas previamente. Para prepararlo, instálalo y ábrelo al menos una vez con conexión. Al perder conexión, puede abrirse desde el dispositivo; el acceso requiere una sesión que ya estuviera iniciada y solo estarán disponibles los datos consultados anteriormente, que podrían estar desactualizados.
+
+Las escrituras realizadas contra Supabase —incluidos formularios, RPC, modificaciones de catálogo y operaciones de otros módulos— quedan interceptadas por una cola offline persistida en IndexedDB. Las operaciones capturadas con el navegador sin conexión se reenvían al recuperar conexión, usando la sesión vigente del mismo usuario. Las solicitudes que fallan con el navegador reportando conexión o reciben un error del servidor requieren reintento manual; un corte ambiguo podría haber sido procesado en el servidor, por lo que la interfaz advierte del riesgo de duplicar antes de reintentarlas.
+
+Las cargas de PDF e imágenes utilizadas en comprobantes de proveedores y recibos por honorarios también se conservan localmente como datos binarios. La sincronización reenvía primero el archivo a Supabase Storage y después el registro asociado.
 
 ---
 

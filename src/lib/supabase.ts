@@ -26,6 +26,11 @@ import {
   TecnicoIncidentApp,
 } from '../types/erp';
 import { filtrarAvisosParaUsuario, tienePermisoPorRoles } from '../utils/erpRules';
+import {
+  esFalloDeConexion,
+  guardarOperacionPendiente,
+  reenviarOperacionesPendientes,
+} from './offlineDrafts';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
@@ -54,11 +59,81 @@ export const tieneSupabaseConfigurado = Boolean(
     supabaseUrl.startsWith('http')
 );
 
+const fetchSupabaseConOffline: typeof fetch = async (input, init) => {
+  const url = typeof input === 'string'
+    ? input
+    : input instanceof URL
+      ? input.toString()
+      : input.url;
+  const metodo = (init?.method || (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET')).toUpperCase();
+  const cabecerasOrigen = init?.headers
+    || (typeof input !== 'string' && !(input instanceof URL) ? input.headers : undefined);
+  const cabeceras = Object.fromEntries(new Headers(cabecerasOrigen).entries());
+  let cuerpo: string | null = typeof init?.body === 'string' ? init.body : null;
+  let contentType: string | null = cabeceras['content-type'] || null;
+  const esEscrituraSupabase = metodo !== 'GET'
+    && metodo !== 'HEAD'
+    && (url.includes('/rest/v1/') || url.includes('/functions/v1/') || url.includes('/storage/v1/'));
+
+  const requestCopia = input instanceof Request && !init ? input.clone() : null;
+  try {
+    return await fetch(input, init);
+  } catch (error) {
+    if (esEscrituraSupabase) {
+      const body = init?.body ?? (typeof input !== 'string' && !(input instanceof URL) ? input.body : null);
+      let contenido: ArrayBuffer | null = null;
+      if (body && typeof body !== 'string') {
+        if (body instanceof ArrayBuffer) {
+          contenido = body;
+        } else if (body instanceof Uint8Array) {
+          const bytes = new Uint8Array(body.byteLength);
+          bytes.set(body);
+          contenido = bytes.buffer;
+        } else if (body instanceof Blob) {
+          contenido = await body.arrayBuffer();
+        } else if (body instanceof FormData) {
+          const solicitudSerializada = new Request(url, { method: metodo, headers: cabeceras, body });
+          contenido = await solicitudSerializada.arrayBuffer();
+          contentType = solicitudSerializada.headers.get('content-type');
+        } else if (body instanceof URLSearchParams) {
+          cuerpo = body.toString();
+          contentType ||= 'application/x-www-form-urlencoded;charset=UTF-8';
+        } else {
+          throw new Error('No se pudo guardar el contenido de la solicitud offline. Mantén abierto el formulario y vuelve a intentar.');
+        }
+      } else if (requestCopia) {
+        contenido = await requestCopia.arrayBuffer();
+      }
+      try {
+        await guardarOperacionPendiente(metodo, url, cabeceras, cuerpo, contenido, contentType);
+      } catch {
+        throw new Error('No se pudo conectar ni guardar la operación en este dispositivo. Mantén abierto el formulario y vuelve a intentar.');
+      }
+    }
+    throw new Error(
+      `No se pudo conectar con Supabase. La operación quedó en la cola local y se sincronizará al recuperar conexión.${error instanceof Error ? ` ${error.message}` : ''}`
+    );
+  }
+};
+
 export const supabase: SupabaseClient | null = tieneSupabaseConfigurado
   ? createClient(supabaseUrl!, supabaseAnonKey!, {
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storage: authStorage },
+      global: { fetch: fetchSupabaseConOffline },
     })
   : null;
+
+export async function sincronizarOperacionesOffline(incluirRequierenConfirmacion = false): Promise<number> {
+  if (!supabase || typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+  const { data, error } = await supabase.auth.getSession();
+  const session = data.session;
+  if (error || !session?.user.id || !session.access_token) return 0;
+  return reenviarOperacionesPendientes(
+    session.user.id,
+    session.access_token,
+    incluirRequierenConfirmacion
+  );
+}
 
 const STORAGE_KEYS = {
   USUARIOS: 'caral_erp_usuarios_v1',
@@ -126,8 +201,8 @@ export async function cerrarSesionERP(): Promise<void> {
   if (!supabase) {
     throw new Error('Supabase no está configurado.');
   }
-  const { error } = await supabase.auth.signOut();
-  if (error) {
+  const { error } = await supabase.auth.signOut({ scope: 'local' });
+  if (error && !esFalloDeConexion(error)) {
     throw new Error(`No se pudo cerrar la sesión: ${error.message}`);
   }
   guardarSesionActual(null);
@@ -135,41 +210,51 @@ export async function cerrarSesionERP(): Promise<void> {
 
 export async function obtenerPerfilSesionERP(): Promise<PerfilUsuario | null> {
   if (!supabase) return null;
-  const { data: sessionData } = await supabase.auth.getSession();
-  const session = sessionData.session;
-  const userId = session?.user.id;
-  if (!userId) return null;
+  let userId: string | null = null;
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const session = sessionData.session;
+    userId = session?.user.id || null;
+    if (!session || !userId) return null;
+    const { data: perfil, error } = await supabase
+      .from('perfiles')
+      .select('*, usuario_roles!usuario_roles_usuario_id_fkey(roles(codigo))')
+      .eq('id', userId)
+      .single();
+    if (error || !perfil || !perfil.activo) {
+      const cached = obtenerSesionActual();
+      return cached?.id === userId ? cached : null;
+    }
 
-  const { data: perfil, error } = await supabase
-    .from('perfiles')
-    .select('*, usuario_roles!usuario_roles_usuario_id_fkey(roles(codigo))')
-    .eq('id', userId)
-    .single();
-  if (error || !perfil || !perfil.activo) return null;
-
-  const roles: RolCodigo[] = (perfil.usuario_roles || [])
-    .map((ur: { roles?: { codigo?: RolCodigo } }) => ur.roles?.codigo)
-    .filter(Boolean);
-  const usuarioAuth = session.user;
-  const nombreCompleto =
-    perfil.nombre_completo?.trim() ||
-    usuarioAuth.user_metadata?.full_name ||
-    usuarioAuth.user_metadata?.name ||
-    usuarioAuth.email?.split('@')[0] ||
-    'Usuario autenticado';
-  return {
-    id: perfil.id,
-    email: perfil.email,
-    nombre_completo: nombreCompleto,
-    dni: perfil.dni,
-    cargo: perfil.cargo,
-    tipo_colaborador: perfil.tipo_colaborador || 'EMPLEADO',
-    telefono: perfil.telefono || '',
-    activo: perfil.activo,
-    roles,
-    creado_en: perfil.creado_en,
-    actualizado_en: perfil.actualizado_en,
-  };
+    const roles: RolCodigo[] = (perfil.usuario_roles || [])
+      .map((ur: { roles?: { codigo?: RolCodigo } }) => ur.roles?.codigo)
+      .filter(Boolean);
+    const usuarioAuth = session.user;
+    const nombreCompleto =
+      perfil.nombre_completo?.trim() ||
+      usuarioAuth.user_metadata?.full_name ||
+      usuarioAuth.user_metadata?.name ||
+      usuarioAuth.email?.split('@')[0] ||
+      'Usuario autenticado';
+    const usuario = {
+      id: perfil.id,
+      email: perfil.email,
+      nombre_completo: nombreCompleto,
+      dni: perfil.dni,
+      cargo: perfil.cargo,
+      tipo_colaborador: perfil.tipo_colaborador || 'EMPLEADO',
+      telefono: perfil.telefono || '',
+      activo: perfil.activo,
+      roles,
+      creado_en: perfil.creado_en,
+      actualizado_en: perfil.actualizado_en,
+    } as PerfilUsuario;
+    guardarSesionActual(usuario);
+    return usuario;
+  } catch {
+    const cached = obtenerSesionActual();
+    return userId && cached?.id === userId ? cached : null;
+  }
 }
 
 /**

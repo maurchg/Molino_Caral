@@ -1,0 +1,19 @@
+{
+  "name": "ERP Ligero Molino Caral",
+  "short_name": "ERP Caral",
+  "description": "Gestión operativa del Molino Caral",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#FFFDF7",
+  "theme_color": "#197348",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/logo-caral.png",
+      "sizes": "512x522",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
