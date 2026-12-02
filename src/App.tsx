@@ -41,6 +41,7 @@ import {
 } from './types/erp';
 import { ROLES_CON_NOTIFICACIONES, tienePermisoPorRoles } from './utils/erpRules';
 import { RolCodigo } from './types/erp';
+import { OfflineStatusBanner } from './components/OfflineStatusBanner';
 
 const permisosVista: Record<string, RolCodigo[]> = {
   SEDES: ['gerente_general'],
@@ -239,6 +240,7 @@ export default function App() {
   if (!usuarioActual) {
     return (
       <div className="min-h-screen bg-[#FFFDF7] px-4">
+        <OfflineStatusBanner sesionActiva={false} />
         <IF01Ingreso onIniciarSesion={manejarIniciarSesion} />
       </div>
     );
@@ -263,6 +265,7 @@ export default function App() {
         panelLateralAbierto={panelLateralAbierto}
         onCambiarPanelLateral={() => setPanelLateralAbierto((actual) => !actual)}
       />
+      <OfflineStatusBanner />
 
       {/* Contenedor Principal */}
       <main
